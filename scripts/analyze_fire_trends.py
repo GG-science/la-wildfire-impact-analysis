@@ -42,6 +42,41 @@ def load_weather_data():
     df = pd.read_csv(filepath, parse_dates=['date'])
     return df
 
+def load_epa_data():
+    """Load EPA PM2.5 air quality data"""
+    filename = f"epa_pm25_la_{START_YEAR}_{END_YEAR}.csv"
+    filepath = os.path.join(RAW_DATA_DIR, filename)
+    
+    if not os.path.exists(filepath):
+        print(f"EPA data file not found: {filepath}")
+        return None
+    
+    df = pd.read_csv(filepath)
+    
+    # Convert date column
+    if 'date_local' in df.columns:
+        df['date'] = pd.to_datetime(df['date_local'])
+    elif 'date' in df.columns:
+        df['date'] = pd.to_datetime(df['date'])
+    
+    # Find PM2.5 column
+    pm25_col = None
+    for col in df.columns:
+        if 'pm25' in col.lower() or 'arithmetic_mean' in col.lower() or ('sample' in col.lower() and 'value' in col.lower()):
+            pm25_col = col
+            break
+    
+    if pm25_col:
+        # Create daily averages
+        epa_daily = df.groupby('date').agg({
+            pm25_col: 'mean'
+        }).reset_index()
+        epa_daily.rename(columns={pm25_col: 'pm25'}, inplace=True)
+        epa_daily['year'] = epa_daily['date'].dt.year
+        return epa_daily
+    
+    return None
+
 def process_fire_data(df):
     """Process and clean fire data"""
     # Convert date columns
@@ -121,10 +156,10 @@ def analyze_fire_size_distribution(df):
     
     return size_trends, df
 
-def correlate_with_weather(fire_df, weather_df):
-    """Correlate fire activity with weather variables"""
+def correlate_with_weather(fire_df, weather_df, epa_df=None):
+    """Correlate fire activity with weather variables and PM2.5"""
     if weather_df is None:
-        return None
+        return None, None
     
     # Aggregate weather by year
     weather_df['YEAR'] = pd.to_datetime(weather_df['date']).dt.year
@@ -144,11 +179,21 @@ def correlate_with_weather(fire_df, weather_df):
     }).reset_index()
     fire_annual.columns = ['YEAR', 'TOTAL_ACRES', 'FIRE_COUNT']
     
-    # Merge
+    # Merge weather and fire data
     merged = fire_annual.merge(weather_annual, on='YEAR', how='inner')
+    
+    # Add PM2.5 data if available
+    if epa_df is not None:
+        epa_annual = epa_df.groupby('year').agg({
+            'pm25': 'mean'
+        }).reset_index()
+        epa_annual.columns = ['YEAR', 'PM25_MEAN']
+        merged = merged.merge(epa_annual, on='YEAR', how='left')
     
     # Calculate correlations
     correlations = {}
+    
+    # Weather correlations
     for col in ['TMAX', 'TMIN', 'TAVG', 'PRCP', 'AWND']:
         if col in merged.columns:
             corr_acres = merged['TOTAL_ACRES'].corr(merged[col])
@@ -157,6 +202,15 @@ def correlate_with_weather(fire_df, weather_df):
                 'acres_correlation': corr_acres,
                 'count_correlation': corr_count
             }
+    
+    # PM2.5 correlations
+    if 'PM25_MEAN' in merged.columns:
+        corr_acres_pm25 = merged['TOTAL_ACRES'].corr(merged['PM25_MEAN'])
+        corr_count_pm25 = merged['FIRE_COUNT'].corr(merged['PM25_MEAN'])
+        correlations['PM25'] = {
+            'acres_correlation': corr_acres_pm25,
+            'count_correlation': corr_count_pm25
+        }
     
     return correlations, merged
 
@@ -244,40 +298,67 @@ def plot_seasonal_patterns(seasonal_stats):
     plt.close()
 
 def plot_weather_correlations(merged):
-    """Plot correlations between weather and fires"""
+    """Plot correlations between weather, PM2.5, and fires"""
     if merged is None:
         return
     
-    fig, axes = plt.subplots(2, 3, figsize=(18, 12))
+    # Determine layout based on available variables
+    weather_vars = ['TMAX', 'TMIN', 'TAVG', 'PRCP', 'AWND']
+    available_vars = [var for var in weather_vars if var in merged.columns]
+    
+    # Add PM2.5 if available
+    if 'PM25_MEAN' in merged.columns:
+        available_vars.append('PM25_MEAN')
+    
+    n_vars = len(available_vars)
+    if n_vars == 0:
+        return
+    
+    # Create grid layout (2 rows, 3 cols = 6 subplots)
+    n_cols = 3
+    n_rows = (n_vars + n_cols - 1) // n_cols
+    
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(18, 6*n_rows))
+    if n_rows == 1:
+        axes = axes.reshape(1, -1)
     axes = axes.flatten()
     
-    weather_vars = ['TMAX', 'TMIN', 'TAVG', 'PRCP', 'AWND']
-    
-    for i, var in enumerate(weather_vars):
+    for i, var in enumerate(available_vars):
         if var in merged.columns:
             axes[i].scatter(merged[var], merged['TOTAL_ACRES'], alpha=0.6)
-            axes[i].set_xlabel(var, fontsize=12)
+            
+            # Label based on variable type
+            if var == 'PM25_MEAN':
+                axes[i].set_xlabel('PM2.5 (μg/m³)', fontsize=12)
+                axes[i].set_title('PM2.5 vs Acres Burned', fontsize=12, fontweight='bold')
+            else:
+                axes[i].set_xlabel(var, fontsize=12)
+                axes[i].set_title(f'{var} vs Acres Burned', fontsize=12, fontweight='bold')
+            
             axes[i].set_ylabel('Total Acres Burned', fontsize=12)
-            axes[i].set_title(f'{var} vs Acres Burned', fontsize=12, fontweight='bold')
             
             # Add trend line
-            z = np.polyfit(merged[var].dropna(), merged.loc[merged[var].notna(), 'TOTAL_ACRES'], 1)
-            p = np.poly1d(z)
-            axes[i].plot(merged[var].sort_values(), p(merged[var].sort_values()), "r--", alpha=0.8)
-            
-            # Add correlation coefficient
-            corr = merged[var].corr(merged['TOTAL_ACRES'])
-            axes[i].text(0.05, 0.95, f'r = {corr:.3f}', transform=axes[i].transAxes,
-                        verticalalignment='top', bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
+            valid_data = merged[[var, 'TOTAL_ACRES']].dropna()
+            if len(valid_data) > 1:
+                z = np.polyfit(valid_data[var], valid_data['TOTAL_ACRES'], 1)
+                p = np.poly1d(z)
+                sorted_var = valid_data[var].sort_values()
+                axes[i].plot(sorted_var, p(sorted_var), "r--", alpha=0.8)
+                
+                # Add correlation coefficient
+                corr = merged[var].corr(merged['TOTAL_ACRES'])
+                axes[i].text(0.05, 0.95, f'r = {corr:.3f}', transform=axes[i].transAxes,
+                            verticalalignment='top', bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
             axes[i].grid(True, alpha=0.3)
     
-    # Remove empty subplot
-    axes[5].axis('off')
+    # Remove empty subplots
+    for i in range(n_vars, len(axes)):
+        axes[i].axis('off')
     
     plt.tight_layout()
     filepath = os.path.join(CHARTS_DIR, 'weather_fire_correlations.png')
     plt.savefig(filepath, dpi=300, bbox_inches='tight')
-    print(f"Weather correlations chart saved to {filepath}")
+    print(f"Weather and PM2.5 correlations chart saved to {filepath}")
     plt.close()
 
 def calculate_trend_statistics(annual_stats):
@@ -339,13 +420,27 @@ def generate_report(annual_stats, correlations, trends, size_trends):
     report.append("")
     
     if correlations:
-        report.append("WEATHER CORRELATIONS")
-        report.append("-" * 60)
-        for var, corr_data in correlations.items():
-            report.append(f"{var}:")
-            report.append(f"  Correlation with acres: {corr_data['acres_correlation']:.3f}")
-            report.append(f"  Correlation with count: {corr_data['count_correlation']:.3f}")
-        report.append("")
+        # Separate weather and PM2.5 correlations
+        weather_vars = ['TMAX', 'TMIN', 'TAVG', 'PRCP', 'AWND']
+        weather_corrs = {k: v for k, v in correlations.items() if k in weather_vars}
+        pm25_corr = correlations.get('PM25')
+        
+        if weather_corrs:
+            report.append("WEATHER CORRELATIONS")
+            report.append("-" * 60)
+            for var, corr_data in weather_corrs.items():
+                report.append(f"{var}:")
+                report.append(f"  Correlation with acres: {corr_data['acres_correlation']:.3f}")
+                report.append(f"  Correlation with count: {corr_data['count_correlation']:.3f}")
+            report.append("")
+        
+        if pm25_corr:
+            report.append("AIR QUALITY (PM2.5) CORRELATIONS")
+            report.append("-" * 60)
+            report.append("PM25:")
+            report.append(f"  Correlation with acres: {pm25_corr['acres_correlation']:.3f}")
+            report.append(f"  Correlation with count: {pm25_corr['count_correlation']:.3f}")
+            report.append("")
     
     report.append("KEY FINDINGS")
     report.append("-" * 60)
@@ -353,6 +448,17 @@ def generate_report(annual_stats, correlations, trends, size_trends):
         report.append(f"⚠️  Fire severity has INCREASED by {trends['pct_change_acres']:.1f}% over the analysis period")
     else:
         report.append(f"✓ Fire severity has DECREASED by {abs(trends['pct_change_acres']):.1f}% over the analysis period")
+    
+    # Add PM2.5 finding if available
+    if 'PM25' in correlations:
+        pm25_corr = correlations['PM25']['acres_correlation']
+        if abs(pm25_corr) > 0.3:
+            if pm25_corr > 0:
+                report.append(f"📊 PM2.5 levels show STRONG POSITIVE correlation (r={pm25_corr:.3f}) with fire acres burned")
+            else:
+                report.append(f"📊 PM2.5 levels show STRONG NEGATIVE correlation (r={pm25_corr:.3f}) with fire acres burned")
+        else:
+            report.append(f"📊 PM2.5 levels show WEAK correlation (r={pm25_corr:.3f}) with fire acres burned")
     
     report.append("")
     report.append("=" * 60)
@@ -384,6 +490,12 @@ def main():
         return
     
     weather_df = load_weather_data()
+    epa_df = load_epa_data()
+    
+    if epa_df is not None:
+        print(f"Loaded {len(epa_df)} EPA PM2.5 records")
+    else:
+        print("EPA PM2.5 data not available - analysis will continue without air quality data")
     
     # Process data
     print("\n2. Processing fire data...")
@@ -401,9 +513,9 @@ def main():
     print("\n5. Analyzing fire size distribution...")
     size_trends, fire_df = analyze_fire_size_distribution(fire_df)
     
-    # Weather correlations
-    print("\n6. Analyzing weather correlations...")
-    correlations, merged = correlate_with_weather(fire_df, weather_df)
+    # Weather and PM2.5 correlations
+    print("\n6. Analyzing weather and PM2.5 correlations...")
+    correlations, merged = correlate_with_weather(fire_df, weather_df, epa_df)
     
     # Calculate statistics
     print("\n7. Calculating trend statistics...")
