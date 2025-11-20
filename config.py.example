@@ -1,0 +1,55 @@
+"""
+Example configuration file for LA Wildfire Impact Analysis
+Copy this to config.py and update with your API keys
+"""
+
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# EPA AQS API Configuration
+# Sign up at: https://aqs.epa.gov/aqsweb/documents/data_api.html
+EPA_EMAIL = os.getenv('EPA_EMAIL', 'your-email@example.com')
+EPA_KEY = os.getenv('EPA_KEY', 'your-epa-api-key')
+
+# NOAA API Configuration
+# Get token at: https://www.ncei.noaa.gov/support/access-data-service-api
+NOAA_TOKEN = os.getenv('NOAA_TOKEN', '')  # Optional, may not be required
+
+# CalFire API Configuration (Public, no key needed)
+CALFIRE_API_URL = 'https://data.cnra.ca.gov/api/3/action/datastore_search'
+
+# Los Angeles County Parameters
+LA_COUNTY_CODE = '037'  # Los Angeles County FIPS code
+LA_STATE_CODE = '06'    # California state code
+LA_CBSA_CODE = '31080'  # Los Angeles-Long Beach-Anaheim, CA CBSA
+
+# Geographic bounds for LA area (approximate)
+LA_BOUNDS = {
+    'min_lat': 33.7,
+    'max_lat': 34.8,
+    'min_lon': -118.7,
+    'max_lon': -118.0
+}
+
+# Date range for analysis
+START_YEAR = 2000
+END_YEAR = 2025
+
+# Parameter codes (EPA AQS)
+PM25_PARAM_CODE = '88101'  # PM2.5 - Local Conditions
+
+# Data directories
+DATA_DIR = 'data'
+RAW_DATA_DIR = 'data/raw'
+PROCESSED_DATA_DIR = 'data/processed'
+MODELS_DIR = 'data/models'
+OUTPUTS_DIR = 'outputs'
+CHARTS_DIR = 'outputs/charts'
+REPORTS_DIR = 'outputs/reports'
+
+# API rate limiting
+EPA_RATE_LIMIT_DELAY = 5  # seconds between requests
+NOAA_RATE_LIMIT_DELAY = 1  # seconds between requests
+
